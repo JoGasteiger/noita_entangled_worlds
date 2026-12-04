@@ -2412,10 +2412,19 @@ fn should_process_chunk(
         }
     }
 }
+impl WorldManager {
+    /// Host: writes the stored chunks to disk.
+    pub(crate) fn save_storage(&self) {
+        if self.is_host {
+            self.save_state.save(&self.chunk_storage);
+        }
+    }
+}
+
 impl Drop for WorldManager {
     fn drop(&mut self) {
         if self.is_host {
-            self.save_state.save(&self.chunk_storage);
+            self.save_storage();
             info!("Saved chunk data");
         }
     }
