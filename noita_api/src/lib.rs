@@ -591,6 +591,13 @@ impl EntityID {
     }
 }
 impl PhysicsBodyID {
+    /// Noita hands out i32::MAX (and occasionally negative ids) for bodies that don't exist (yet),
+    /// e.g. while a physics entity is being created or destroyed. Querying those raises
+    /// "PhysicsBodyIDGetTransform: couldn't find body with id: 2147483647" every frame.
+    pub fn is_valid(self) -> bool {
+        self.0 >= 0 && self.0 != i32::MAX
+    }
+
     pub fn set_transform(
         self,
         x: f64,
@@ -600,9 +607,16 @@ impl PhysicsBodyID {
         vy: f64,
         av: f64,
     ) -> eyre::Result<()> {
+        if !self.is_valid() {
+            return Ok(());
+        }
         raw::physics_body_id_set_transform(self, x, y, r, vx, vy, av)
     }
+    /// None for invalid bodies, so callers keep their per-index body lists aligned.
     pub fn get_transform(self) -> eyre::Result<Option<PhysData>> {
+        if !self.is_valid() {
+            return Ok(None);
+        }
         raw::physics_body_id_get_transform(self)
     }
 }
