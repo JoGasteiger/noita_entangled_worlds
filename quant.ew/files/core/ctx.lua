@@ -31,9 +31,17 @@ ctx.init = function()
     ctx.timings = ""
 end
 
+local measure_perf = nil
+
+--- Whether per-hook timings are logged ("log performance data" mod setting).
+--- Read once: hooks are wrapped when they are registered, so changing it needs a restart.
+---@return boolean
 local function is_measure_perf_enabled()
-    -- return ctx.proxy_opt.debug
-    return ctx.proxy_opt.log_performance
+    if measure_perf == nil then
+        -- This used to read ctx.proxy_opt.log_performance, which the proxy never sends.
+        measure_perf = ModSettingGet("quant.ew.log_performance") == true
+    end
+    return measure_perf
 end
 
 function ctx.finish()
