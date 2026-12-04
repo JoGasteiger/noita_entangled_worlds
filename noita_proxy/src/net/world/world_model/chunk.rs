@@ -88,6 +88,27 @@ pub struct CompactPixel(pub NonZeroU16);
 
 impl CompactPixel {
     const UNKNOWN_RAW: u16 = 4095;
+
+    /// Air (material 0, no flags).
+    pub fn air() -> Self {
+        Pixel {
+            flags: PixelFlags::Normal,
+            material: 0,
+        }
+        .to_compact()
+    }
+
+    /// Whether this is static terrain: a liquid-type cell with `is_static` set (rock, brick, ...),
+    /// which the encoder marks with the flag bit (`PixelFlags::Fluid`).
+    pub fn is_static(self) -> bool {
+        let raw = self.raw();
+        raw != Self::UNKNOWN_RAW && raw & 1 == 1
+    }
+
+    pub fn is_unknown(self) -> bool {
+        self.raw() == Self::UNKNOWN_RAW
+    }
+
     fn from_raw(val: u16) -> Self {
         CompactPixel(NonZeroU16::new(val).unwrap())
     }

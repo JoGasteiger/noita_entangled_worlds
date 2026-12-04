@@ -15,7 +15,7 @@ use tracing::{debug, info, warn};
 use wide::f32x8;
 use world_model::{
     CHUNK_SIZE, ChunkCoord, ChunkData, ChunkDelta, WorldModel,
-    chunk::{Chunk, Pixel},
+    chunk::{Chunk, CompactPixel, Pixel},
 };
 
 pub use world_model::encoding::NoitaWorldUpdate;
@@ -28,6 +28,9 @@ use super::{
     omni::OmniPeerId,
 };
 
+mod listener_edits;
+#[cfg(test)]
+mod sync_tests;
 pub mod world_model;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -134,6 +137,12 @@ pub(crate) enum WorldNetMessage {
     NotifyNewAuthority {
         chunk: ChunkCoord,
     },
+    /// Static terrain a listener destroyed or changed in its own game, sent to the chunk authority
+    /// so it doesn't get lost (only the authority's game is otherwise propagated).
+    /// Appended last to keep the encoding of the other variants stable.
+    ListenerEdit {
+        delta: ChunkDelta,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -207,6 +216,10 @@ pub(crate) struct WorldManager {
     explosion_data: Vec<(usize, usize, ExTarget, u64)>,
     explosion_heap: Vec<ExplosionData>,
     tx: Sender<(ChunkCoord, ChunkData)>,
+    /// Local static terrain edits made while not the chunk authority, not yet confirmed by the
+    /// authority: chunk -> offset -> (pixel, update number it was made in). Overlaid on whole-chunk
+    /// snapshots so those don't revert them; see `listener_edits.rs`.
+    pending_edits: FxHashMap<ChunkCoord, FxHashMap<u16, (CompactPixel, u64)>>,
 }
 
 #[derive(Copy, Clone, PartialEq)]
@@ -285,6 +298,7 @@ impl WorldManager {
                     explosion_data: Default::default(),
                     explosion_heap: Default::default(),
                     tx,
+                    pending_edits: Default::default(),
                 },
                 rx,
                 recv2,
@@ -317,6 +331,7 @@ impl WorldManager {
                     explosion_data: Default::default(),
                     explosion_heap: Default::default(),
                     tx: fx,
+                    pending_edits: Default::default(),
                 },
                 rx,
                 recv2,
@@ -369,6 +384,8 @@ impl WorldManager {
         for (dst, msg) in emit_queue {
             self.emit_msg(dst, msg)
         }
+        self.collect_listener_edits(&updated_chunks);
+        self.expire_pending_edits();
         self.outbound_model.reset_change_tracking();
     }
 
@@ -658,6 +675,13 @@ impl WorldManager {
         self.chunk_last_update.clear();
         self.chunk_state.clear();
         self.is_storage_recent.clear();
+        // Explosions still waiting to be carved into chunks belong to the previous world; the
+        // three structures index into each other, so they are cleared together.
+        self.explosion_heap.clear();
+        self.explosion_data.clear();
+        self.explosion_pointer.clear();
+        self.last_request_priority.clear();
+        self.pending_edits.clear();
     }
 
     pub(crate) fn get_emitted_msgs(&mut self) -> Vec<MessageRequest<WorldNetMessage>> {
@@ -844,7 +868,9 @@ impl WorldManager {
                 if let Some(chunk_data) = chunk_data {
                     self.inbound_model.apply_chunk_data(chunk, &chunk_data);
                     self.outbound_model.apply_chunk_data(chunk, &chunk_data);
+                    self.overlay_pending_edits_as_authority(chunk);
                 } else {
+                    self.pending_edits.remove(&chunk);
                     self.emit_msg(
                         Destination::Host,
                         WorldNetMessage::UpdateStorage {
@@ -898,6 +924,13 @@ impl WorldManager {
                     debug!(
                         "{source} sent RelinquishAuthority for {chunk:?}, but isn't currently an authority"
                     );
+                    // Typically it was the authority until a transfer was started a moment ago.
+                    // Its copy is the freshest full copy we'll get; keep it, since storage is
+                    // what gets granted if that transfer fails.
+                    if let Some(chunk_data) = chunk_data {
+                        let _ = self.tx.send((chunk, chunk_data.clone()));
+                        self.chunk_storage.insert(chunk, chunk_data);
+                    }
                     return;
                 }
                 self.authority_map.remove(&chunk);
@@ -970,6 +1003,7 @@ impl WorldManager {
                 );
                 if let Some(chunk_data) = chunk_data {
                     self.inbound_model.apply_chunk_data(chunk, &chunk_data);
+                    self.overlay_pending_edits_as_listener(chunk, source);
                 } else {
                     warn!(
                         "Initial listen response has None chunk_data. It's generally supposed to have some."
@@ -1032,6 +1066,7 @@ impl WorldManager {
                     _ => return,
                 }
                 self.inbound_model.apply_chunk_delta(&delta);
+                self.ack_pending_edits(&delta);
                 self.is_storage_recent.remove(&delta.chunk_coord);
             }
             WorldNetMessage::ChunkPacket { chunkpacket } => {
@@ -1056,6 +1091,7 @@ impl WorldManager {
                         _ => continue,
                     }
                     self.inbound_model.apply_chunk_delta(&delta);
+                    self.ack_pending_edits(&delta);
                     self.is_storage_recent.remove(&delta.chunk_coord);
                 }
             }
@@ -1124,6 +1160,7 @@ impl WorldManager {
                 if let Some(chunk_data) = chunk_data {
                     self.inbound_model.apply_chunk_data(chunk, &chunk_data);
                     self.outbound_model.apply_chunk_data(chunk, &chunk_data);
+                    self.overlay_pending_edits_as_authority(chunk);
                 }
                 for listener in listeners.iter() {
                     self.emit_msg(
@@ -1163,6 +1200,9 @@ impl WorldManager {
                         world_num: self.world_num,
                     },
                 );
+            }
+            WorldNetMessage::ListenerEdit { delta } => {
+                self.handle_listener_edit(source, &delta);
             }
             WorldNetMessage::NotifyNewAuthority { chunk } => {
                 debug!("Notified of new authority");

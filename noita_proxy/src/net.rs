@@ -572,6 +572,9 @@ impl NetManager {
                         warn!("Game closed (Lost connection to noita instance: {})", err);
                         state.had_a_disconnect = true;
                         state.ms = None;
+                        // Its loaded world is gone; a restarted game must get full chunks again
+                        // instead of being diffed against the pre-crash view.
+                        state.world.drop_local_game_view();
                     }
                 }
             }
@@ -1002,6 +1005,7 @@ impl NetManager {
     fn on_ms_connection(self: &Arc<NetManager>, state: &mut NetInnerState) {
         self.init_settings.save_state.mark_game_started();
         info!("New stream connected");
+        state.world.drop_local_game_view();
 
         let settings = self.settings.lock().unwrap();
         let def = DefaultSettings::default();

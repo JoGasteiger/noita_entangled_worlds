@@ -31,6 +31,11 @@ pub(crate) struct WorldModel {
     /// pixels that changed. Only meaningful for the inbound model, which is the
     /// only one that gets serialized back to Noita.
     full_write_chunks: FxHashSet<ChunkCoord>,
+    /// Static terrain pixels changed by `apply_noita_update` since the last
+    /// `reset_change_tracking()`, as (offset, value before the change). Only
+    /// meaningful for the outbound model: these are the local terrain edits a
+    /// listener forwards to the chunk authority.
+    static_edits: FxHashMap<ChunkCoord, Vec<(u16, CompactPixel)>>,
 }
 
 /// Contains full info abount a chunk, RLE encoded.
@@ -45,6 +50,47 @@ pub(crate) struct ChunkData {
 pub(crate) struct ChunkDelta {
     pub chunk_coord: ChunkCoord,
     runs: Arc<Vec<PixelRun<Option<CompactPixel>>>>,
+}
+
+impl ChunkDelta {
+    /// Builds a delta containing exactly the given pixels.
+    pub(crate) fn from_pixels(
+        chunk_coord: ChunkCoord,
+        pixels: impl IntoIterator<Item = (usize, CompactPixel)>,
+    ) -> Self {
+        let mut all: Vec<Option<CompactPixel>> = vec![None; CHUNK_AREA];
+        for (offset, pixel) in pixels {
+            if offset < CHUNK_AREA {
+                all[offset] = Some(pixel);
+            }
+        }
+        let mut runner = PixelRunner::new();
+        for pixel in all {
+            runner.put_pixel(pixel);
+        }
+        ChunkDelta {
+            chunk_coord,
+            runs: runner.build().into(),
+        }
+    }
+
+    /// The pixels this delta sets, as (offset, pixel). Run lengths come off the
+    /// wire, so they are clamped to the chunk.
+    pub(crate) fn pixels(&self) -> Vec<(usize, CompactPixel)> {
+        let mut out = Vec::new();
+        let mut offset = 0;
+        for run in self.runs.iter() {
+            let len = (run.length as usize).min(CHUNK_AREA - offset);
+            if let Some(pixel) = run.data {
+                out.extend((offset..offset + len).map(|o| (o, pixel)));
+            }
+            offset += len;
+            if offset >= CHUNK_AREA {
+                break;
+            }
+        }
+        out
+    }
 }
 
 impl ChunkData {
@@ -152,10 +198,21 @@ impl WorldModel {
         update: &NoitaWorldUpdate,
         changed: &mut FxHashSet<ChunkCoord>,
     ) {
-        fn set_pixel(pixel: Pixel, chunk: &mut Chunk, offset: usize) -> bool {
-            let current = chunk.pixel(offset);
-            if current != pixel {
-                chunk.set_pixel(offset, pixel);
+        /// Returns whether the pixel changed. Changes of static terrain are
+        /// recorded in `edits` with their previous value.
+        fn set_pixel(
+            pixel: Pixel,
+            chunk: &mut Chunk,
+            offset: usize,
+            edits: &mut Vec<(u16, CompactPixel)>,
+        ) -> bool {
+            let current = chunk.compact_pixel(offset);
+            let new = pixel.to_compact();
+            if current != new {
+                if current.is_static() {
+                    edits.push((offset as u16, current));
+                }
+                chunk.set_compact_pixel(offset, new);
                 true
             } else {
                 false
@@ -177,6 +234,7 @@ impl WorldModel {
         // 2-3 hash operations per changed pixel. Accumulate and flush on chunk
         // transition instead.
         let mut chunk_dirty = false;
+        let mut chunk_edits: Vec<(u16, CompactPixel)> = Vec::new();
         'outer: for run in runs {
             let flags = if run.data.flags > 0 {
                 PixelFlags::Fluid
@@ -197,6 +255,12 @@ impl WorldModel {
                         changed.remove(&chunk_coord);
                         chunk_dirty = false;
                     }
+                    if !chunk_edits.is_empty() {
+                        self.static_edits
+                            .entry(chunk_coord)
+                            .or_default()
+                            .append(&mut chunk_edits);
+                    }
                     chunk_coord = new_chunk_coord;
                     chunk = self.chunks.entry(chunk_coord).or_default();
                 }
@@ -207,6 +271,7 @@ impl WorldModel {
                     },
                     chunk,
                     offset,
+                    &mut chunk_edits,
                 ) {
                     chunk_dirty = true;
                 }
@@ -221,6 +286,33 @@ impl WorldModel {
             self.updated_chunks.insert(chunk_coord);
             changed.remove(&chunk_coord);
         }
+        if !chunk_edits.is_empty() {
+            self.static_edits
+                .entry(chunk_coord)
+                .or_default()
+                .append(&mut chunk_edits);
+        }
+    }
+
+    /// Static terrain changes recorded since the last `reset_change_tracking()`.
+    pub(crate) fn static_edits(&self, chunk: ChunkCoord) -> &[(u16, CompactPixel)] {
+        self.static_edits
+            .get(&chunk)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    /// The stored pixel, or None if the chunk isn't in the model.
+    pub(crate) fn compact_pixel(&self, chunk: ChunkCoord, offset: usize) -> Option<CompactPixel> {
+        Some(self.chunks.get(&chunk)?.compact_pixel(offset))
+    }
+
+    /// Whether the chunk is in the model and is air everywhere.
+    pub(crate) fn is_all_air(&self, chunk: ChunkCoord) -> bool {
+        let air = CompactPixel::air();
+        self.chunks
+            .get(&chunk)
+            .is_some_and(|c| (0..CHUNK_AREA).all(|o| c.compact_pixel(o) == air))
     }
 
     /// Serialize one whole chunk. Callers always want chunk-aligned,
@@ -359,12 +451,14 @@ impl WorldModel {
         }
         self.updated_chunks.clear();
         self.full_write_chunks.clear();
+        self.static_edits.clear();
     }
 
     pub fn reset(&mut self) {
         self.chunks.clear();
         self.updated_chunks.clear();
         self.full_write_chunks.clear();
+        self.static_edits.clear();
         info!("World model reset");
     }
 
@@ -386,6 +480,7 @@ impl WorldModel {
         self.chunks.remove(&chunk);
         self.updated_chunks.remove(&chunk);
         self.full_write_chunks.remove(&chunk);
+        self.static_edits.remove(&chunk);
     }
 }
 
