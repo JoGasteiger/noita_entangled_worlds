@@ -61,7 +61,12 @@ impl SaveState {
         let path = self.path_for_filename(D::FILENAME);
         let encoded = bitcode::encode(data);
         let compressed = lz4_flex::compress_prepend_size(&encoded);
-        if let Err(err) = fs::write(&path, compressed) {
+        // Write to a temporary file and rename it over the old one, so a crash while saving
+        // (saves now also happen during play) leaves the previous save intact.
+        let tmp_path = path.with_extension("bit.tmp");
+        if let Err(err) =
+            fs::write(&tmp_path, compressed).and_then(|_| fs::rename(&tmp_path, &path))
+        {
             error!("Error while saving to {:?}: {err}", D::FILENAME);
         }
         info!("Saved {}", path.display());

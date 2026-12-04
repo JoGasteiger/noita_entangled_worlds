@@ -91,6 +91,8 @@ pub(crate) struct NetInnerState {
     explosion_data: Vec<ExplosionData>,
     had_a_disconnect: bool,
     flags: FxHashSet<String>,
+    /// When the host last wrote the run's state to disk (see `NetManager::checkpoint`).
+    last_checkpoint: Instant,
 }
 
 impl NetInnerState {
@@ -438,6 +440,7 @@ impl NetManager {
             had_a_disconnect: false,
             flags: self.init_settings.save_state.load().unwrap_or_default(),
             audio: audio_state,
+            last_checkpoint: Instant::now(),
         };
         let mut last_iter = Instant::now();
         let path = crate::player_path(self.init_settings.paths.noita_quantew_install.clone());
@@ -582,6 +585,7 @@ impl NetManager {
                 self.do_message_request(msg)
             }
             state.world.update();
+            self.checkpoint_if_due(&mut state);
 
             let updates = state.world.get_noita_updates();
             for update in updates {
@@ -1650,6 +1654,29 @@ pub enum LiquidType {
     Static,
     Liquid,
     Sand,
+}
+
+/// How often the host writes the run's state to disk while playing. It used to be written only
+/// when the proxy shut down cleanly, so a crashed or killed proxy lost the whole run (without the
+/// run info, the save directory is even wiped on the next start).
+const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(180);
+
+impl NetManager {
+    fn checkpoint_if_due(&self, state: &mut NetInnerState) {
+        if !self.is_host() || state.last_checkpoint.elapsed() < CHECKPOINT_INTERVAL {
+            return;
+        }
+        state.last_checkpoint = Instant::now();
+        let started = Instant::now();
+        let save_state = &self.init_settings.save_state;
+        save_state.save(&RunInfo {
+            seed: self.settings.lock().unwrap().seed,
+        });
+        save_state.save(&state.flags);
+        state.world.save_storage();
+        state.des.save_storage();
+        info!("Checkpoint saved in {:?}", started.elapsed());
+    }
 }
 
 impl Drop for NetManager {

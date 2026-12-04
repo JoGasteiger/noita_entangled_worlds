@@ -204,10 +204,17 @@ impl DesManager {
     }
 }
 
-impl Drop for DesManager {
-    fn drop(&mut self) {
+impl DesManager {
+    /// Host: writes the stored entities to disk.
+    pub(crate) fn save_storage(&self) {
         if self.is_host {
             self.save_state.save(&self.entity_storage);
         }
+    }
+}
+
+impl Drop for DesManager {
+    fn drop(&mut self) {
+        self.save_storage();
     }
 }
