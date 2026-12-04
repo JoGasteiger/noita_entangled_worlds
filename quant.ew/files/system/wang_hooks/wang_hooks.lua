@@ -63,7 +63,9 @@ local allow_patching = {
     spawn_spirit_spawner = {},
     spawn_dragonspot = {},
     spawn_gate = {},
-    spawn_essence = {},
+    -- Tower portal: a plain building that entity sync never copies, so every player must spawn
+    -- their own (upstream #417).
+    spawn_essence = { "data/scripts/biomes/mystery_teleport.lua" },
     spawn_friend = {},
     spawn_killer = {},
     spawn_hanging_prop = {},
@@ -226,10 +228,22 @@ function module.on_late_init()
 end
 
 -- Runs a wang spawn fn if it wasn't called for these coordinates yet.
+-- Spawn fns whose LoadPixelScene calls must reach every player. The shop's second item row
+-- (spawn_all_shopitems) stands on bricks loaded as a pixel scene; since the fn only runs on one
+-- machine, other players relied on world sync for them and sometimes never got them (upstream #495).
+local sync_pixel_scenes_for = {
+    spawn_all_shopitems = true,
+}
+
 local function run_spawn_fn(file, fn, x, y, w, h, is_open_path)
     local is_open_str = "false"
     if is_open_path then
         is_open_str = "true"
+    end
+
+    local sync_scenes = ""
+    if sync_pixel_scenes_for[fn] then
+        sync_scenes = "dofile_once('mods/quant.ew/files/system/wang_hooks/synced_pixel_scenes.lua')\n"
     end
 
     util.run_in_new_context(
@@ -237,6 +251,7 @@ local function run_spawn_fn(file, fn, x, y, w, h, is_open_path)
             .. "dofile_once('"
             .. file
             .. "')\n"
+            .. sync_scenes
             -- .. "print("..x..","..y..","..w..","..h..",'"..is_open_str.."')\n"
             .. fn
             .. "("
@@ -283,7 +298,22 @@ function rpc.sync_pixel_scene(
     skip_biome_checks,
     skip_edge_textures
 )
-    LoadPixelScene(materials_filename, colors_filename, x, y, background_file, skip_biome_checks, skip_edge_textures)
+    -- The area may not be generated here yet (the other player is elsewhere). Wait for it, so
+    -- the scene is not loaded into the void or overwritten by the area's own generation.
+    async(function()
+        while not DoesWorldExistAt(x - 16, y - 16, x + 64, y + 64) do
+            wait(30)
+        end
+        LoadPixelScene(
+            materials_filename,
+            colors_filename,
+            x,
+            y,
+            background_file,
+            skip_biome_checks,
+            skip_edge_textures
+        )
+    end)
 end
 
 util.add_cross_call("ew_sync_pixel_scene", rpc.sync_pixel_scene)
