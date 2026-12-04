@@ -686,7 +686,11 @@ impl NetManager {
             omni::OmniNetworkEvent::PeerConnected(id) => {
                 self.broadcast(&NetMsg::Welcome, Reliability::Reliable);
                 info!("Peer connected {id}");
-                if self.peer.my_id() == self.peer.host_id() {
+                // An IP (tangled) host also gets PeerConnected for itself. Sending StartGame to
+                // itself made it reset its world, entity store and flags right after loading
+                // them, so continuing a run lost the saved items and chunks (upstream #493).
+                // Steam never reports ourselves, and the host accepts its game without it.
+                if self.peer.my_id() == self.peer.host_id() && id != self.peer.my_id() {
                     info!("Sending start game message");
                     self.send(
                         id,
