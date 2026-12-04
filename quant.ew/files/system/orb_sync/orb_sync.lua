@@ -11,30 +11,54 @@ local function orbs_found_this_run()
     return ComponentGetValue2(wsc, "orbs_found_thisrun")
 end
 
+-- orb_id -> entity id of the orb we spawned for the local player to pick up.
+-- Kept so a spawned orb that never got picked up (e.g. it was spawned while the
+-- player could not pick it up, or got destroyed) is respawned on the next sync
+-- instead of being skipped forever.
 local spawned_orbs = {}
+
+local function get_pending_orb(orb)
+    local ent = spawned_orbs[orb]
+    if ent == nil or not EntityGetIsAlive(ent) then
+        return nil
+    end
+    local comp = EntityGetFirstComponentIncludingDisabled(ent, "OrbComponent")
+    if comp == nil or ComponentGetValue2(comp, "orb_id") ~= orb then
+        return nil
+    end
+    return ent
+end
+
+local function spawn_orb(orb, x, y)
+    local orb_ent = EntityCreateNew()
+    EntityAddTag(orb_ent, "ew_no_enemy_sync")
+    EntityAddComponent2(orb_ent, "ItemComponent", {
+        enable_orb_hacks = true,
+        auto_pickup = true,
+    })
+    EntityAddComponent2(orb_ent, "OrbComponent", {
+        orb_id = orb,
+    })
+    EntityAddComponent2(orb_ent, "LuaComponent", {
+        script_item_picked_up = "data/scripts/items/orb_pickup.lua",
+    })
+    EntitySetTransform(orb_ent, x, y)
+    spawned_orbs[orb] = orb_ent
+end
 
 local function actual_orbs_update(found_orbs)
     local found_local = orbs_found_this_run()
+    local x, y = EntityGetTransform(ctx.my_player.entity)
     for _, orb in ipairs(found_orbs) do
-        if table.contains(found_local, orb) or table.contains(spawned_orbs, orb) then
-            goto continue
+        if not table.contains(found_local, orb) then
+            local pending = get_pending_orb(orb)
+            if pending ~= nil then
+                -- Still not picked up: move it back onto the player.
+                EntitySetTransform(pending, x, y)
+            else
+                spawn_orb(orb, x, y)
+            end
         end
-        table.insert(spawned_orbs, orb)
-        local orb_ent = EntityCreateNew()
-        EntityAddTag(orb_ent, "ew_no_enemy_sync")
-        EntityAddComponent2(orb_ent, "ItemComponent", {
-            enable_orb_hacks = true,
-            auto_pickup = true,
-        })
-        EntityAddComponent2(orb_ent, "OrbComponent", {
-            orb_id = orb,
-        })
-        EntityAddComponent2(orb_ent, "LuaComponent", {
-            script_item_picked_up = "data/scripts/items/orb_pickup.lua",
-        })
-        local x, y = EntityGetTransform(ctx.my_player.entity)
-        EntitySetTransform(orb_ent, x, y)
-        ::continue::
     end
     -- Prevent excess rpcs.
     last_orb_count = GameGetOrbCountThisRun()
