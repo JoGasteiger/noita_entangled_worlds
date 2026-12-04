@@ -409,16 +409,22 @@ function inventory_helper.has_inventory_changed(player_data)
 
     local items = GameGetAllInventoryItems(player_data.entity) or {}
     for _, item in ipairs(items) do
-        if last_count ~= #items then
-            ensure_notify_component(item)
-            for _, child in ipairs(EntityGetAllChildren(item) or {}) do
-                ensure_notify_component(child)
-            end
-        end
         local item_comp = EntityGetFirstComponentIncludingDisabled(item, "ItemComponent")
         if item_comp ~= nil then
             local slot_x, slot_y = ComponentGetValue2(item_comp, "inventory_slot")
             inventory_hash = (inventory_hash * 19 + (item % 65000 + slot_x + slot_y)) % (math.pow(2, 20) - 1)
+        end
+    end
+    -- The throw callback is what puts a dropped item back into entity sync. Check it whenever
+    -- the inventory changed, not only when the item count did: swapping a wand with full slots
+    -- or an inventory rebuilt on death/revive keeps the count but brings in entities without it,
+    -- and those would then stay invisible to other players after being dropped.
+    if last_count ~= #items or inventory_hash ~= prev_inventory then
+        for _, item in ipairs(items) do
+            ensure_notify_component(item)
+            for _, child in ipairs(EntityGetAllChildren(item) or {}) do
+                ensure_notify_component(child)
+            end
         end
     end
     last_count = #items
