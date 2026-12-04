@@ -110,6 +110,10 @@ local function hole(item)
     return r
 end
 
+local EXPLOSION_CONFIG_REFRESH_FRAMES = 20
+
+local update_other
+
 local function update(ent)
     local proj = EntityGetFirstComponentIncludingDisabled(ent, "ProjectileComponent")
     if
@@ -117,6 +121,15 @@ local function update(ent)
         and (ComponentGetValue2(proj, "on_death_explode") or ComponentGetValue2(proj, "on_lifetime_out_explode"))
     then
         local x, y = EntityGetTransform(ent)
+        local known = alive[ent] ~= nil and alive[ent].expl or nil
+        if known ~= nil and GameGetFrameNum() - alive[ent].expl_frame < EXPLOSION_CONFIG_REFRESH_FRAMES then
+            -- Re-reading the 9 explosion config fields of every live projectile every frame was a
+            -- large part of this system's cost with projectile-heavy wands. The config rarely
+            -- changes in flight, so refresh it only now and then; the position every frame.
+            known[1] = x
+            known[2] = y
+            return update_other(ent)
+        end
         local r = ComponentObjectGetValue2(proj, "config_explosion", "explosion_radius")
         if r > 4 then
             if alive[ent] == nil then
@@ -133,10 +146,16 @@ local function update(ent)
                 ComponentObjectGetValue2(proj, "config_explosion", "create_cell_material"),
                 ComponentObjectGetValue2(proj, "config_explosion", "create_cell_probability"),
             }
+            alive[ent].expl_frame = GameGetFrameNum()
         elseif alive[ent] ~= nil and alive[ent].expl ~= nil then
             alive[ent].expl = nil
         end
     end
+    update_other(ent)
+end
+
+--- Material conversion and cell eater tracking for `ent`.
+update_other = function(ent)
     local mat = EntityGetFirstComponent(ent, "MagicConvertMaterialComponent")
     if mat ~= nil and ComponentGetValue2(mat, "from_material_tag") == "[solid]" then
         local x, y = EntityGetTransform(ent)
