@@ -1,3 +1,4 @@
+local InputBind = dofile_once("mods/quant.ew/files/core/input_bind.lua")
 local rpc = net.new_rpc_namespace()
 
 local gui = GuiCreate()
@@ -38,13 +39,9 @@ function module.on_world_update()
 
     local gui_id = 2
 
-    local rebind = tonumber(ModSettingGet("quant.ew.rebind_ping") or 42)
     if
         (not EntityHasTag(ctx.my_player.entity, "polymorphed") or EntityHasTag(ctx.my_player.entity, "ew_notplayer"))
-        and (
-            ((rebind == 42 and InputIsMouseButtonJustDown(3)) or (rebind ~= 42 and InputIsKeyJustDown(rebind)))
-            or (not (ModSettingGet("quant.ew.no_gamepad") or false) and InputIsJoystickButtonJustDown(0, 18))
-        )
+        and InputBind.ping_just_down()
     then
         local x, y
         if GameGetIsGamepadConnected() then

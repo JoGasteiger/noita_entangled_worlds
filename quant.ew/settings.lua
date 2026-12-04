@@ -96,6 +96,95 @@ local function ui_get_input(_, gui, _, im_id, setting)
     GuiLayoutEnd(gui)
 end
 
+--- gather gamepad button codes from game file. Analog axes and "stick moved" pseudo buttons are
+--- skipped: a resting stick would trigger them while waiting for input.
+local function gather_pad_codes()
+    local arr = {}
+    arr["0"] = GameTextGetTranslatedOrNot("$menuoptions_configurecontrols_action_unbound")
+    local keycodes_all = ModTextFileGetContent("data/scripts/debug/keycodes.lua")
+    for name, code in keycodes_all:gmatch("JOY_BUTTON_([%w_]+) = (%d+)") do
+        if not name:find("ANALOG") and not name:find("_MOVED") then
+            arr[code] = name:upper()
+        end
+    end
+    return arr
+end
+local padcodes = gather_pad_codes()
+
+local function pending_pad_input()
+    for code, _ in pairs(padcodes) do
+        if code ~= "0" and InputIsJoystickButtonJustDown(0, tonumber(code)) then
+            return code
+        end
+    end
+end
+
+-- Same as ui_get_input, for gamepad buttons. Middle click unbinds.
+local function ui_get_pad_input(_, gui, _, im_id, setting)
+    local setting_id = prfx .. setting.id
+    local current = tostring(ModSettingGetNextValue(setting_id)) or "0"
+    local current_key = "[" .. (padcodes[current] or current) .. "]"
+
+    if setting.is_waiting_for_input then
+        current_key = GameTextGetTranslatedOrNot("$menuoptions_configurecontrols_pressakey")
+        local new_key = pending_pad_input()
+        if new_key then
+            ModSettingSetNextValue(setting_id, new_key, false)
+            setting.is_waiting_for_input = false
+        end
+    end
+
+    GuiLayoutBeginHorizontal(gui, 0, 0, true, 0, 0)
+    GuiText(gui, mod_setting_group_x_offset, 0, setting.ui_name)
+
+    GuiText(gui, 8, 0, "")
+    local _, _, _, x, y = GuiGetPreviousWidgetInfo(gui)
+    local w, h = GuiGetTextDimensions(gui, current_key)
+    GuiOptionsAddForNextWidget(gui, GUI_OPTION.ForceFocusable)
+    GuiImageNinePiece(gui, im_id, x, y, w, h, 0)
+    local _, _, hovered = GuiGetPreviousWidgetInfo(gui)
+    if hovered then
+        GuiTooltip(
+            gui,
+            setting.ui_description,
+            "Left click, then press a gamepad button. Right click: default, middle click: unbind"
+        )
+        GuiColorSetForNextWidget(gui, 1, 1, 0.7, 1)
+        if InputIsMouseButtonJustDown(1) then
+            setting.is_waiting_for_input = true
+        end
+        if InputIsMouseButtonJustDown(2) then
+            GamePlaySound("ui", "ui/button_click", 0, 0)
+            ModSettingSetNextValue(setting_id, setting.value_default, false)
+            setting.is_waiting_for_input = false
+        end
+        if InputIsMouseButtonJustDown(3) then
+            GamePlaySound("ui", "ui/button_click", 0, 0)
+            ModSettingSetNextValue(setting_id, "0", false)
+            setting.is_waiting_for_input = false
+        end
+    end
+    GuiText(gui, 0, 0, current_key)
+
+    GuiLayoutEnd(gui)
+end
+
+---@param id string
+---@param ui_name string
+---@param default string
+---@return table
+local function pad_bind(id, ui_name, default)
+    return {
+        id = id,
+        ui_name = ui_name,
+        ui_description = ui_name,
+        value_default = default,
+        ui_fn = ui_get_pad_input,
+        is_waiting_for_input = false,
+        scope = MOD_SETTING_SCOPE_RUNTIME,
+    }
+end
+
 local function build_settings()
     local settings = {
         {
@@ -149,6 +238,15 @@ local function build_settings()
                     scope = MOD_SETTING_SCOPE_RUNTIME,
                 },
                 {
+                    id = "rebind_spectate_inv",
+                    ui_name = "spectate: open inventory",
+                    ui_description = "open the inventory of the player you are spectating",
+                    value_default = "43",
+                    ui_fn = ui_get_input,
+                    is_waiting_for_input = false,
+                    scope = MOD_SETTING_SCOPE_RUNTIME,
+                },
+                {
                     id = "rebind_ptt",
                     ui_name = "push to talk",
                     ui_description = "push to talk, options in proxy VoIP",
@@ -185,10 +283,15 @@ local function build_settings()
                 {
                     id = "no_gamepad",
                     ui_name = "dont add keybinds for gamepad",
-                    ui_description = ":(",
+                    ui_description = "disables all gamepad bindings below",
                     value_default = false,
                     scope = MOD_SETTING_SCOPE_RUNTIME,
                 },
+                pad_bind("rebind_ping_pad", "gamepad: ping", "18"),
+                pad_bind("rebind_lspectate_pad", "gamepad: spectate left", "13"),
+                pad_bind("rebind_rspectate_pad", "gamepad: spectate right", "14"),
+                pad_bind("rebind_sspectate_pad", "gamepad: spectate self", "0"),
+                pad_bind("rebind_spectate_inv_pad", "gamepad: spectate open inventory", "16"),
             },
         },
         {

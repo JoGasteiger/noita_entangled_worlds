@@ -1,4 +1,5 @@
 local nickname = dofile_once("mods/quant.ew/files/system/nickname.lua")
+local InputBind = dofile_once("mods/quant.ew/files/core/input_bind.lua")
 
 local spectate = {}
 
@@ -323,6 +324,55 @@ local last_len
 
 local last_ent
 
+---@param action string
+---@param key string|nil
+---@param pad string|nil
+---@param parts table
+local function add_bind_hint(action, key, pad, parts)
+    local names = {}
+    if key ~= nil then
+        table.insert(names, "[" .. key .. "]")
+    end
+    if pad ~= nil and GameGetIsGamepadConnected() then
+        table.insert(names, "[" .. pad .. "]")
+    end
+    if #names > 0 then
+        table.insert(parts, table.concat(names, "/") .. " " .. action)
+    end
+end
+
+--- Spectator controls hint, built from the current bindings (Mod Settings -> keybinds).
+---@return string
+function spectate.help_text()
+    local parts = {}
+    add_bind_hint(
+        "previous",
+        InputBind.key_name("rebind_lspectate", 54),
+        InputBind.pad_name("rebind_lspectate_pad", 13),
+        parts
+    )
+    add_bind_hint(
+        "next",
+        InputBind.key_name("rebind_rspectate", 55),
+        InputBind.pad_name("rebind_rspectate_pad", 14),
+        parts
+    )
+    add_bind_hint(
+        "self",
+        InputBind.key_name("rebind_sspectate", 56),
+        InputBind.pad_name("rebind_sspectate_pad", 0),
+        parts
+    )
+    add_bind_hint("closest to cursor", InputBind.key_name("rebind_mspectate", 52), nil, parts)
+    add_bind_hint(
+        "inventory",
+        InputBind.key_name("rebind_spectate_inv", 43),
+        InputBind.pad_name("rebind_spectate_inv_pad", 16),
+        parts
+    )
+    return "Spectate: " .. table.concat(parts, ", ") .. "  (rebind in Mod Settings)"
+end
+
 function spectate.on_world_update()
     if ctx.run_ended then
         return
@@ -353,10 +403,7 @@ function spectate.on_world_update()
     end
 
     if not ctx.is_texting then
-        if
-            InputIsKeyJustDown(tonumber(ModSettingGet("quant.ew.rebind_lspectate") or 54))
-            or (not ModSettingGet("quant.ew.no_gamepad") and InputIsJoystickButtonJustDown(0, 13))
-        then
+        if InputBind.just_down("rebind_lspectate", 54, 13) then
             camera_player = camera_player - 1
             if camera_player < 1 then
                 camera_player = last_len
@@ -364,10 +411,7 @@ function spectate.on_world_update()
 
             has_switched = true
             re_cam = true
-        elseif
-            InputIsKeyJustDown(tonumber(ModSettingGet("quant.ew.rebind_rspectate") or 55))
-            or (not ModSettingGet("quant.ew.no_gamepad") and InputIsJoystickButtonJustDown(0, 14))
-        then
+        elseif InputBind.just_down("rebind_rspectate", 55, 14) then
             camera_player = camera_player + 1
             if camera_player > last_len then
                 camera_player = 1
@@ -375,16 +419,20 @@ function spectate.on_world_update()
 
             has_switched = true
             re_cam = true
-        elseif InputIsKeyJustDown(tonumber(ModSettingGet("quant.ew.rebind_sspectate") or 56)) then
+        elseif InputBind.just_down("rebind_sspectate", 56, 0) then
             camera_player_id, camera_player = get_me()
             re_cam = true
-        elseif InputIsKeyJustDown(tonumber(ModSettingGet("quant.ew.rebind_mspectate") or 52)) then
+        elseif InputBind.key_just_down("rebind_mspectate", 52) then
             local mx, my = DEBUG_GetMouseWorld()
             local ent = EntityGetClosestWithTag(mx, my, "ew_peer")
-            camera_player = player_fns.get_player_data_by_local_entity_id(ent)
-            camera_player_id = camera_player.peer_id
-            update_i()
-            re_cam = true
+            local closest = ent ~= 0 and player_fns.get_player_data_by_local_entity_id(ent) or nil
+            -- No other player near the cursor: keep spectating whoever we were.
+            if closest ~= nil then
+                camera_player = closest
+                camera_player_id = closest.peer_id
+                update_i()
+                re_cam = true
+            end
         end
     end
     set_camera_pos()
@@ -394,12 +442,7 @@ function spectate.on_world_update()
         GuiStartFrame(gui)
         GuiZSet(gui, 11)
         local w, h = GuiGetScreenDimensions(gui)
-        local text
-        if GameGetIsGamepadConnected() then
-            text = "Use d-pad-left and d-pad-right keys to spectate over other players."
-        else
-            text = "Use ',' and '.' keys to spectate over other players, '/' for self, ' for spectate closest to cursor"
-        end
+        local text = spectate.help_text()
         local tw, th = GuiGetTextDimensions(gui, text)
         GuiText(gui, w - 2 - tw, h - 1 - th, text)
     end
@@ -408,10 +451,7 @@ function spectate.on_world_update()
         local inv_me = EntityGetFirstComponent(ctx.my_player.entity, "InventoryGuiComponent")
         if inv_spec ~= nil then
             if inv_me == nil then
-                if
-                    InputIsKeyJustDown(43)
-                    or (not ModSettingGet("quant.ew.no_gamepad") and InputIsJoystickButtonJustDown(0, 16))
-                then
+                if InputBind.just_down("rebind_spectate_inv", 43, 16) then
                     attached = not ComponentGetValue2(inv_spec, "mActive")
                     ComponentSetValue2(inv_spec, "mActive", attached)
                 end
