@@ -12,6 +12,12 @@ function collision_trigger()
     StatsBiomeReset()
 
     EntityLoad("data/entities/particles/image_emitters/magical_symbol.xml", pos_x - 144, pos_y + 82 - 12)
+
+    -- Entangled Worlds: the holy_mountain system broadcasts the exit and closes the HM on every
+    -- machine once all living players have left. Fall back to the local collapse otherwise.
+    if CrossCall("ew_hm_exit", pos_x, pos_y) then
+        return
+    end
     --EntityLoad("data/entities/misc/workshop_collapse.xml", pos_x-144, pos_y+82)
     --EntityLoad("data/entities/misc/workshop_areadamage.xml", pos_x-143, pos_y+47)
     --EntityLoad("data/entities/misc/workshop_areadamage.xml", pos_x-543, pos_y+47)
